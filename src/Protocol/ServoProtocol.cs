@@ -71,8 +71,10 @@ public static class ServoProtocol
     }
 
     /// <summary>
-    /// Builds the read-request frame. Matches the original tool exactly: header + footer with an
-    /// all-zero payload and a zero checksum byte. The servo replies with a full populated frame.
+    /// Builds the read-request frame. V1 initializes every dialog field to 0
+    /// (<c>SetDlgItemInt</c> in <c>WM_INITDIALOG</c>) and a read sends those values with the
+    /// write-request bit clear. On the wire that is this frame: header, 17 zero payload bytes,
+    /// checksum 0, footer. The servo replies with a populated frame and the read-valid flag set.
     /// </summary>
     public static byte[] BuildReadFrame()
     {
@@ -85,17 +87,53 @@ public static class ServoProtocol
     /// <summary>Computes the payload checksum (sum of bytes 1..17, truncated to a byte).</summary>
     public static byte ComputeChecksum(byte[] frame)
     {
+        ArgumentNullException.ThrowIfNull(frame);
+        return ComputeChecksum(frame.AsSpan());
+    }
+
+    /// <summary>Computes the payload checksum (sum of bytes 1..17, truncated to a byte).</summary>
+    public static byte ComputeChecksum(ReadOnlySpan<byte> frame)
+    {
         int sum = 0;
-        for (int i = 1; i < 18; i++) sum += frame[i];
+        int last = Math.Min(frame.Length, 18);
+        for (int i = 1; i < last; i++) sum += frame[i];
         return (byte)sum;
     }
 
     /// <summary>True when the frame has a valid header, footer and checksum.</summary>
     public static bool IsValidFrame(byte[] frame)
+        => frame is not null && IsValidFrame(frame.AsSpan());
+
+    /// <summary>True when the frame has a valid header, footer and checksum.</summary>
+    public static bool IsValidFrame(ReadOnlySpan<byte> frame)
     {
-        if (frame is null || frame.Length < FrameLength) return false;
-        if (frame[0] != Header || frame[19] != Footer) return false;
+        if (frame.Length < FrameLength) return false;
+        if (frame[0] != Header || frame[FrameLength - 1] != Footer) return false;
         return frame[18] == ComputeChecksum(frame);
+    }
+
+    /// <summary>
+    /// Finds the first valid frame in <paramref name="buffer"/> that is not an exact copy of
+    /// <paramref name="request"/>. On the shared single wire the adapter echoes the request back
+    /// ahead of the servo's reply; the echo is a checksum-valid frame and must be skipped.
+    /// Returns the offset of the reply, or false when only a partial buffer or the echo is present.
+    /// </summary>
+    public static bool TryFindResponseFrame(ReadOnlySpan<byte> buffer, ReadOnlySpan<byte> request, out int offset)
+    {
+        offset = -1;
+        if (buffer.Length < FrameLength) return false;
+
+        bool skipEcho = request.Length == FrameLength;
+        for (int i = 0; i <= buffer.Length - FrameLength; i++)
+        {
+            var window = buffer.Slice(i, FrameLength);
+            if (!IsValidFrame(window)) continue;
+            if (skipEcho && window.SequenceEqual(request)) continue;
+            offset = i;
+            return true;
+        }
+
+        return false;
     }
 
     /// <summary>True when a reply confirms a successful write (valid frame with the write-ack bit set).</summary>

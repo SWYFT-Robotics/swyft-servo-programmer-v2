@@ -47,11 +47,17 @@ dotnet publish -c Release -r win-x64 --self-contained true `
 The servo communicates on a single signal wire (half-duplex). Tie the adapter's **TX and RX
 together** to that wire (typically through the adapter's single-wire mode or a resistor/diode),
 share **ground**, and power the servo from an appropriate supply. Because TX and RX are shared,
-the bytes the PC sends are echoed back; the app discards that echo automatically.
+the bytes the PC sends are echoed back. The app skips that echoed request and reads the servo's
+own frame. It does not wipe the receive buffer on a timer — a fast reply (the Nano) arrives
+inside the old 80 ms discard window and was being thrown away.
 
 ## Serial / protocol summary
 
-- **115200 baud, 8 data bits, no parity, 2 stop bits (8-N-2)**
+- **8 data bits, no parity, 2 stop bits (8-N-2)**
+- **115200 baud** for the larger positional servo. The original V1 programmer opens the port at
+  **111100 baud** (`DCB.BaudRate = 0x1B1FC`), which is the rate the Nano answers at. V2 tries the
+  baud selected in the dropdown (default 115200) and, if no servo frame arrives, retries once at
+  the other of those two rates.
 - Every message is a fixed **20-byte frame**:
 
 | Byte | Meaning |
@@ -85,8 +91,10 @@ control; it is split evenly and written to both Left and Right range using the l
 `degrees = (50·V − 420) / 19` (so 270° → 111 per side, 320° → 130 per side). Enabling
 **Continuous rotation** forces both Left and Right range to **255** (full-speed continuous rotation).
 
-- **Read:** host sends a frame with header/footer and an all-zero payload; the servo replies with a
-  full frame (valid when the checksum matches and the read-valid bit `0x08` is set).
+- **Read:** host sends a frame with header/footer and an all-zero payload (V1's dialog starts at
+  zero, so its first read is the same frame); the servo replies with a full frame (valid when the
+  checksum matches and the read-valid bit `0x08` is set). The host skips a leading copy of the
+  request, which is the single-wire echo, and accepts the next valid frame.
 - **Write:** host sends the populated frame; the servo echoes a frame with the write-ack bit `0x04`
   set on success.
 

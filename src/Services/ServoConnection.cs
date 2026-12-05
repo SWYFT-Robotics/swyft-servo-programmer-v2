@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.IO.Ports;
 using System.Management;
+using System.Text;
 using System.Text.RegularExpressions;
 using Swyft.ServoProgrammer.Models;
 using Swyft.ServoProgrammer.Protocol;
@@ -18,6 +19,7 @@ public sealed class ServoConnection : IDisposable
 {
     private readonly object _gate = new();
     private SerialPort? _port;
+    private int _appliedBaud;
 
     public bool IsOpen
     {
@@ -89,6 +91,27 @@ public sealed class ServoConnection : IDisposable
             port.DiscardInBuffer();
             port.DiscardOutBuffer();
             _port = port;
+            _appliedBaud = settings.BaudRate;
+        }
+    }
+
+    /// <summary>
+    /// Switches the open port to <paramref name="baudRate"/> when it is not already there.
+    /// Used to retry a Nano that only answers at <see cref="SerialSettings.V1BaudRate"/>
+    /// without closing the handle (closing a <see cref="SerialPort"/> can stall).
+    /// </summary>
+    public void EnsureBaudRate(int baudRate)
+    {
+        lock (_gate)
+        {
+            if (_port is not { IsOpen: true } port)
+                throw new InvalidOperationException("The serial port is not open.");
+            if (_appliedBaud == baudRate) return;
+
+            port.BaudRate = baudRate;
+            _appliedBaud = baudRate;
+            port.DiscardInBuffer();
+            port.DiscardOutBuffer();
         }
     }
 
@@ -137,16 +160,85 @@ public sealed class ServoConnection : IDisposable
             _port.DiscardOutBuffer();
             _port.Write(frame, 0, frame.Length);
 
-            // On a shared single wire our own transmission is echoed back. Give it time to
-            // arrive, then clear it so we only read the device's reply.
+            // The shared wire echoes our request. A fixed sleep followed by DiscardInBuffer
+            // also deletes a reply that arrived during the sleep — the Nano answers in well
+            // under the old 80 ms window, so the read then timed out. V1 never does that: it
+            // polls the receive queue (20 ms timer at VA 0x403CCF) and scans for a checksummed
+            // frame. Do the same: keep every byte and skip the echoed request.
             if (settings.SingleWireEcho)
-            {
-                Thread.Sleep(Math.Max(0, settings.TurnaroundDelayMs));
-                _port.DiscardInBuffer();
-            }
+                return ReadResponseFrame(_port, frame, settings.ResponseTimeoutMs, cancellationToken);
 
             return ReadExact(_port, ServoProtocol.FrameLength, settings.ResponseTimeoutMs, cancellationToken);
         }
+    }
+
+    private static byte[] ReadResponseFrame(SerialPort port, byte[] request, int timeoutMs, CancellationToken cancellationToken)
+    {
+        var rx = new byte[512];
+        int count = 0;
+        var scratch = new byte[256];
+        var sw = Stopwatch.StartNew();
+
+        while (true)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            int remaining = timeoutMs - (int)sw.ElapsedMilliseconds;
+            if (remaining <= 0)
+                break;
+
+            // V1's servo timer polls every 20 ms (SetTimer elapse 0x14).
+            port.ReadTimeout = Math.Min(remaining, 20);
+            try
+            {
+                int n = port.Read(scratch, 0, scratch.Length);
+                if (n > 0)
+                {
+                    if (count + n > rx.Length)
+                    {
+                        // Keep the tail. A frame is 20 bytes, so 64 bytes is enough to finish
+                        // a frame that was split across the discard point.
+                        int keep = Math.Min(count, 64);
+                        Buffer.BlockCopy(rx, count - keep, rx, 0, keep);
+                        count = keep;
+                    }
+
+                    Buffer.BlockCopy(scratch, 0, rx, count, n);
+                    count += n;
+                }
+            }
+            catch (TimeoutException)
+            {
+                // No bytes this poll. Keep waiting until the overall timeout.
+            }
+
+            if (ServoProtocol.TryFindResponseFrame(rx.AsSpan(0, count), request, out int offset))
+            {
+                var reply = new byte[ServoProtocol.FrameLength];
+                Buffer.BlockCopy(rx, offset, reply, 0, reply.Length);
+                return reply;
+            }
+        }
+
+        throw new TimeoutException(
+            $"Timed out waiting for a {ServoProtocol.FrameLength}-byte servo frame ({DescribeReceived(rx, count)}).");
+    }
+
+    private static string DescribeReceived(byte[] data, int count)
+    {
+        if (count <= 0) return "received 0 bytes";
+
+        int n = Math.Min(count, 48);
+        var sb = new StringBuilder(n * 3 + 16);
+        sb.Append("received ").Append(count).Append(count == 1 ? " byte: " : " bytes: ");
+        for (int i = 0; i < n; i++)
+        {
+            if (i > 0) sb.Append(' ');
+            sb.Append(data[i].ToString("X2"));
+        }
+
+        if (count > n) sb.Append(" ...");
+        return sb.ToString();
     }
 
     private static byte[] ReadExact(SerialPort port, int count, int timeoutMs, CancellationToken cancellationToken)
