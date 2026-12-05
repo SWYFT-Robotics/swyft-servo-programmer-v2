@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <RootNamespace>Swyft.ServoProgrammer.Tests</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="System.IO.Ports" Version="8.0.0" />
+  </ItemGroup>
+
+  <!-- Compile the protocol (and the two types it touches) without pulling in the WPF app. -->
+  <ItemGroup>
+    <Compile Include="..\src\Protocol\ServoProtocol.cs" Link="ServoProtocol.cs" />
+    <Compile Include="..\src\Models\ServoParameters.cs" Link="ServoParameters.cs" />
+    <Compile Include="..\src\Services\SerialSettings.cs" Link="SerialSettings.cs" />
+  </ItemGroup>
+
+</Project>

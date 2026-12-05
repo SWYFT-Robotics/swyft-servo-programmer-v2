@@ -16,7 +16,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     private readonly Dictionary<ParameterKey, ParameterViewModel> _byKey = new();
 
     private string? _selectedPort;
-    private int _baudRate = 115200;
+    private int _baudRate = SerialSettings.StandardBaudRate;
     private bool _isConnected;
     private bool _directionReverse;
     private bool _stallProtection;
@@ -56,7 +56,10 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     public ObservableCollection<string> Ports { get; } = new();
     public ObservableCollection<LogEntry> LogEntries { get; } = new();
 
-    public int[] AvailableBaudRates { get; } = { 9600, 19200, 38400, 57600, 115200, 230400 };
+    public int[] AvailableBaudRates { get; } = { 9600, 19200, 38400, 57600, SerialSettings.V1BaudRate, SerialSettings.StandardBaudRate, 230400 };
+
+    /// <summary>Status-bar summary. Updates when a Nano reply moves the port onto the V1 baud.</summary>
+    public string SerialSummary => $"{BaudRate} 8-N-2  \u2022  single-wire UART";
 
     public RelayCommand RefreshPortsCommand { get; }
     public AsyncRelayCommand ConnectCommand { get; }
@@ -79,7 +82,11 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     public int BaudRate
     {
         get => _baudRate;
-        set => SetProperty(ref _baudRate, value);
+        set
+        {
+            if (SetProperty(ref _baudRate, value))
+                OnPropertyChanged(nameof(SerialSummary));
+        }
     }
 
     public bool IsConnected
@@ -258,8 +265,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         try
         {
             Log(LogLevel.Info, "Reading parameters from servo\u2026");
-            var settings = BuildSettings();
-            var reply = await _connection.TransactAsync(ServoProtocol.BuildReadFrame(), settings);
+            var reply = await TransactWithBaudFallbackAsync(ServoProtocol.BuildReadFrame());
 
             if (ServoProtocol.TryParseReadReply(reply, out var parameters))
             {
@@ -268,12 +274,13 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             }
             else
             {
-                Log(LogLevel.Error, "Read failed: the reply was invalid or incomplete. Check wiring and try again.");
+                Log(LogLevel.Error,
+                    $"Read failed: the reply was not a parameter frame (flags 0x{reply[3]:X2}, {ToHex(reply)}). Check wiring and try again.");
             }
         }
-        catch (TimeoutException)
+        catch (TimeoutException ex)
         {
-            Log(LogLevel.Error, "Read timed out. No reply from the servo \u2014 check the connection and power.");
+            Log(LogLevel.Error, $"Read timed out. {ex.Message} Check the connection and power.");
         }
         catch (Exception ex)
         {
@@ -294,18 +301,18 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         try
         {
             Log(LogLevel.Info, "Writing parameters to servo\u2026");
-            var settings = BuildSettings();
             var frame = ServoProtocol.BuildWriteFrame(CollectParameters());
-            var reply = await _connection.TransactAsync(frame, settings);
+            var reply = await TransactWithBaudFallbackAsync(frame);
 
             if (ServoProtocol.IsWriteAck(reply))
                 Log(LogLevel.Success, "Write successful. The servo acknowledged the new parameters.");
             else
-                Log(LogLevel.Error, "Write failed: no valid acknowledgement from the servo.");
+                Log(LogLevel.Error,
+                    $"Write failed: no write acknowledgement (flags 0x{reply[3]:X2}, {ToHex(reply)}).");
         }
-        catch (TimeoutException)
+        catch (TimeoutException ex)
         {
-            Log(LogLevel.Error, "Write timed out. No acknowledgement from the servo \u2014 check the connection.");
+            Log(LogLevel.Error, $"Write timed out. {ex.Message} Check the connection.");
         }
         catch (Exception ex)
         {
@@ -355,10 +362,48 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     private SerialSettings BuildSettings() => new()
     {
         BaudRate = BaudRate,
-        // The servo uses a single-wire half-duplex link, so our own transmission is echoed back on
-        // the shared wire and must be discarded before reading the reply. This is always on.
+        // The servo uses a single-wire half-duplex link, so our own transmission is echoed back.
+        // The reader skips that echo; it does not discard the buffer on a delay.
         SingleWireEcho = true
     };
+
+    /// <summary>
+    /// Sends one frame at the selected baud. If that baud produces no servo frame, retries once
+    /// at the other of 115200 and 111100. The larger servo answers the first probe; the Nano
+    /// answers the V1 rate. A baud the user picked outside that pair is not overridden.
+    /// </summary>
+    private async Task<byte[]> TransactWithBaudFallbackAsync(byte[] frame)
+    {
+        var settings = BuildSettings();
+        // SerialPort.BaudRate talks to the driver and can stall; keep it off the UI thread.
+        await Task.Run(() => _connection.EnsureBaudRate(settings.BaudRate));
+
+        try
+        {
+            return await _connection.TransactAsync(frame, settings);
+        }
+        catch (TimeoutException ex) when (SerialSettings.AlternateProbeBaud(settings.BaudRate) is int alternate)
+        {
+            Log(LogLevel.Warning,
+                $"No servo frame at {settings.BaudRate} baud ({ex.Message}). Retrying at {alternate} baud.");
+            await Task.Run(() => _connection.EnsureBaudRate(alternate));
+            try
+            {
+                var reply = await _connection.TransactAsync(frame, settings);
+                BaudRate = alternate;
+                Log(LogLevel.Info, $"Servo answered at {alternate} baud. Later reads and writes will use that rate.");
+                return reply;
+            }
+            catch
+            {
+                try { await Task.Run(() => _connection.EnsureBaudRate(settings.BaudRate)); }
+                catch { /* keep the original selection if the port has gone away */ }
+                throw;
+            }
+        }
+    }
+
+    private static string ToHex(byte[] bytes) => Convert.ToHexString(bytes);
 
     /// <summary>Per-side range value (Left = Right) currently selected.</summary>
     private int RangeValue => ContinuousRotation ? ContinuousRotationValue : DegreesToRangeValue(TotalRangeDegrees);

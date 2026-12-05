@@ -14,9 +14,9 @@
     <Product>SWYFT Servo Programmer V2</Product>
     <Company>SWYFT Robotics</Company>
     <Authors>SWYFT Robotics</Authors>
-    <Version>2.0.0</Version>
-    <FileVersion>2.0.0.0</FileVersion>
-    <AssemblyVersion>2.0.0.0</AssemblyVersion>
+    <Version>2.0.1</Version>
+    <FileVersion>2.0.1.0</FileVersion>
+    <AssemblyVersion>2.0.1.0</AssemblyVersion>
     <Copyright>Copyright © SWYFT Robotics</Copyright>
     <ApplicationIcon>Assets\swyft.ico</ApplicationIcon>
   </PropertyGroup>

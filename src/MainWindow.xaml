@@ -239,7 +239,7 @@
         <!-- ============ Status bar ============ -->
         <Border Grid.Row="2" Background="White" BorderBrush="{StaticResource CardBorder}" BorderThickness="0,1,0,0">
             <DockPanel Margin="22,8">
-                <TextBlock DockPanel.Dock="Right" Text="115200 8-N-2 &#x2022; single-wire UART"
+                <TextBlock DockPanel.Dock="Right" Text="{Binding SerialSummary}"
                            Foreground="{StaticResource TextSecondary}" FontSize="11" VerticalAlignment="Center" />
                 <TextBlock Text="{Binding StatusMessage}" Foreground="{StaticResource TextPrimary}"
                            FontSize="12" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
